@@ -1,0 +1,87 @@
+enum order_status_type {
+  pending
+  shipped
+  delivered
+  cancelled
+}
+
+Table categories {
+  id integer [primary key, increment]
+  name text [unique, not null]
+  created_at timestamptz [default: `now()`]
+}
+
+Table customers {
+  id integer [primary key, increment]
+  full_name text [not null]
+  email text [unique, not null]
+  phone text
+  created_at timestamptz [default: `now()`]
+  updated_at timestamptz [default: `now()`]
+}
+
+Table addresses {
+  id integer [primary key, increment]
+  customer_id integer [not null, ref: > customers.id]
+  address_line text [not null]
+  is_default boolean [default: false]
+  created_at timestamptz [default: `now()`]
+}
+
+Table products {
+  id integer [primary key, increment]
+  name text [not null]
+  price bigint [not null] // Stored in cents (e.g., 100 = $1.00)
+  is_active boolean [default: true] // Soft delete mechanism
+  created_at timestamptz [default: `now()`]
+  updated_at timestamptz [default: `now()`]
+
+  checks {
+    `price >= 0` [name: "ck_price_positive"]
+  }
+}
+
+// Many-to-Many Bridge Table
+Table product_categories {
+  product_id integer [not null, ref: > products.id]
+  category_id integer [not null, ref: > categories.id]
+  primary key (product_id, category_id)
+}
+
+Table inventory {
+  id integer [primary key, increment]
+  product_id integer [unique, not null, ref: - products.id]
+  quantity integer [not null, default: 0]
+  updated_at timestamptz [default: `now()`]
+
+  checks {
+    `quantity >= 0` [name: 'ck_quantity_positive']
+  }
+}
+
+Table orders {
+  id integer [primary key, increment]
+  customer_id integer [not null, ref: > customers.id]
+  address_id integer [ref: > addresses.id]
+  order_date timestamptz [not null, default: `now()`]
+  amount bigint [not null] // Total order amount in cents
+  status order_status_type [default: 'pending']
+  updated_at timestamptz [default: `now()`]
+
+  checks {
+    `amount >= 0` [name: "ck_amount_positive"]
+  }
+}
+
+Table order_items {
+  id integer [primary key, increment]
+  order_id integer [not null, ref: > orders.id]
+  product_id integer [not null, ref: > products.id]
+  quantity integer [not null]
+  price bigint [not null] // Price snapshot at time of purchase in cents
+
+  checks {
+    `price >= 0` [name: 'ck_price_positive']
+    `quantity > 0` [name : "ck_quantity_more_than_zero"]
+  }
+}
