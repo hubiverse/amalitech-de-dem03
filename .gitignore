@@ -1,0 +1,19 @@
+# Git
+.git/
+
+# IDE
+.idea/
+
+# Docker
+docker-compose.override.yml
+
+# PostgreSQL
+postgres_data/
+
+# Environment
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
