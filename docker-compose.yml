@@ -11,7 +11,9 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./01-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+      - ./02-seed.sql:/docker-entrypoint-initdb.d/02-seed.sql
+      - ./data:/data
 
 volumes:
   postgres_data:

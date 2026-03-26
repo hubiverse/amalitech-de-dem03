@@ -1,3 +1,16 @@
+-- This SQL script initializes the database schema for an inventory management system.
+
+-- Drop existing tables if they exist for a clean start
+DROP TABLE IF EXISTS customers CASCADE;
+DROP TABLE IF EXISTS addresses CASCADE;
+DROP TABLE IF EXISTS categories CASCADE;
+DROP TABLE IF EXISTS products CASCADE;
+DROP TABLE IF EXISTS product_categories CASCADE;
+DROP TABLE IF EXISTS inventory CASCADE;
+DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS order_items CASCADE;
+DROP TYPE IF EXISTS order_status_type;
+
 -- Set up Custom Types
 CREATE TYPE order_status_type AS ENUM ('pending', 'shipped', 'delivered', 'cancelled');
 
