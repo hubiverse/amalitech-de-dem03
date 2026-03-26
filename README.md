@@ -15,7 +15,7 @@ docker-compose up -d
 1.  **Container Setup:** A PostgreSQL 18 instance is created.
 2.  **Schema Creation:** `01-init.sql` automatically runs to build all tables, types, and audit triggers.
 3.  **Data Seeding:** `02-seed.sql` runs immediately after, loading the CSV files from the `/data` folder into staging 
-4. tables and normalizing them into the production schema.
+    tables and normalizing them into the production schema.
 
 ### 3. Verify the Data
 You can connect to the database using any SQL client  or via the terminal:
