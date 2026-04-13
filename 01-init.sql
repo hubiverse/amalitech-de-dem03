@@ -104,6 +104,36 @@ CREATE TABLE order_items
     CONSTRAINT unique_product_per_order UNIQUE (order_id, product_id)
 );
 
+-- New Types for Auditing
+CREATE TYPE inventory_change_type AS ENUM ('order', 'replenishment', 'adjustment', 'return');
+
+-- New Table: Inventory Logs (The Ledger)
+CREATE TABLE inventory_logs
+(
+    id            INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    product_id    INTEGER               NOT NULL REFERENCES products (id),
+    change_amount INTEGER               NOT NULL, -- e.g., -5 for sale, +20 for restock
+    balance_after INTEGER               NOT NULL,
+    change_type   inventory_change_type NOT NULL,
+    reference_id  INTEGER,                        -- Stores order_id or batch_id
+    created_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- New Table: Bulk Discount Rules
+
+CREATE TABLE discount_rules
+(
+    id               INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    category_id      INTEGER REFERENCES categories (id) ON DELETE CASCADE,
+    min_quantity     INTEGER NOT NULL CHECK (min_quantity > 0),
+    discount_percent INTEGER NOT NULL CHECK (discount_percent BETWEEN 0 AND 100),
+    is_active        BOOLEAN     DEFAULT TRUE,
+    created_at       TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT unique_rule_threshold UNIQUE (category_id, min_quantity)
+);
+
+
+
 -- Set up Audit Trigger Function
 -- This ensures the updated_at column is managed by the database automatically
 CREATE OR REPLACE FUNCTION trigger_set_timestamp()

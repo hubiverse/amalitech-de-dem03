@@ -46,6 +46,15 @@ You can connect to the database using any SQL client  or via the terminal:
 
 ---
 
+## Sample Data
+To generate sample data, `cd` into the `generator` directory and follow the following steps:
+1. Install Node.js >= 24
+2. Run `npm install` to install dependencies
+3. Run `node faker.ts` to generate 50,000 orders and 200 customers. 
+4. Check the `data` folder for the generated CSV files.
+5. Run `docker-compose up -d` to load the data into the database. Database initialization will create the tables and seed the data.
+6. Change the variables in `faker.ts` to generate more or less data as needed.
+
 ## Architectural Decisions
 
 ### 1. Financial Precision
@@ -87,13 +96,20 @@ The system includes a robust stored procedure to handle new transactions.
 - **Snapshots** the current product price into the order history.
 - **Atomicity:** Uses a transaction to ensure that if any step fails (e.g., insufficient stock), 
   no records are created and inventory is not reduced.
+- **Multiplers:** Allows for multiple items to be ordered at once.
 
 **Usage:**
 ```sql
-CALL process_new_order(p_customer_id := 1, p_product_id := 45, p_quantity := 2);
+
+call process_new_order(
+        1,
+        '[{"id": 1, "qty": 2}, {"id": 5, "qty": 10}]'::jsonb
+     );
 ```
 
 ---
+
+
 
 ## Troubleshooting
 If the `init` or `seed` scripts do not appear to have run:

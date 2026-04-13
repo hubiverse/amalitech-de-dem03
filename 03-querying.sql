@@ -80,45 +80,79 @@ FROM customers c
          LEFT JOIN orders o ON c.id = o.customer_id
 GROUP BY c.id, c.full_name, c.email;
 
--- querying:
+-- Querying: show all customers with total spent over $500,000
 SELECT *
 FROM customer_sales_summary
 WHERE total_spent_usd > 500_000
 ORDER BY total_spent_usd DESC;
 
+-- New View: Improved Customer Summary with Tiering Logic
+CREATE OR REPLACE VIEW customer_sales_summary_tier AS
+WITH customer_stats AS (SELECT c.id,
+                               c.full_name,
+                               SUM(o.amount) / 100.0 AS total_spent
+                        FROM customers c
+                                 LEFT JOIN orders o ON c.id = o.customer_id
+                        GROUP BY c.id, c.full_name)
+SELECT *,
+       CASE
+           WHEN total_spent >= 4_000_000 THEN 'Gold'
+           WHEN total_spent >= 3_500_000 THEN 'Silver'
+           ELSE 'Bronze'
+           END AS loyalty_tier
+FROM customer_stats;
+
+-- Querying: show all customers with total spent tiers
+SELECT *
+FROM customer_sales_summary_tier
+ORDER BY total_spent DESC;
+
+-- New View: Low Stock Alerts
+CREATE OR REPLACE VIEW low_stock_alerts AS
+SELECT p.id       AS product_id,
+       p.name     AS product_name,
+       i.quantity AS current_stock,
+       CASE
+           WHEN i.quantity = 0 THEN 'OUT OF STOCK'
+           WHEN i.quantity < 10 THEN 'CRITICAL'
+           ELSE 'LOW'
+           END    AS status
+FROM products p
+         JOIN inventory i ON p.id = i.product_id
+WHERE i.quantity < 20;
+
+
+SELECT *
+FROM low_stock_alerts;
+
 -- Performance Optimization 1: Create a Stored Procedure for New Orders
+
 CREATE OR REPLACE PROCEDURE process_new_order(
     p_customer_id INTEGER,
-    p_product_id INTEGER,
-    p_quantity INTEGER
+    p_items JSONB -- Expected format: [{"id": 1, "qty": 2}, {"id": 5, "qty": 1}]
 )
     LANGUAGE plpgsql
 AS
 $$
 DECLARE
-    v_product_price   BIGINT;
-    v_total_amount    BIGINT;
-    v_address_id      INTEGER;
-    v_order_id        INTEGER;
-    v_stock_available INTEGER;
+    v_order_id           INTEGER;
+    v_address_id         INTEGER;
+    v_total_order_amount BIGINT := 0;
+
+    -- Variables for the loop
+    v_item               RECORD;
+    v_base_price         BIGINT;
+    v_discount_percent   INTEGER;
+    v_final_price        BIGINT;
+    v_stock_before       INTEGER;
+    v_stock_after        INTEGER;
 BEGIN
-    -- 1. Validate Input Quantity
-    IF p_quantity <= 0 THEN
-        RAISE EXCEPTION 'Quantity must be greater than zero.';
+    -- 1. Initial Validation: Check if JSON array is empty
+    IF jsonb_array_length(p_items) = 0 THEN
+        RAISE EXCEPTION 'Order must contain at least one item.';
     END IF;
 
-    -- 2. Lookup Product Price and check if active
-    SELECT price
-    INTO v_product_price
-    FROM products
-    WHERE id = p_product_id
-      AND is_active = true;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Product ID % does not exist or is inactive.', p_product_id;
-    END IF;
-
-    -- 3. Lookup Default Shipping Address
+    -- 2. Lookup Default Shipping Address
     SELECT id
     INTO v_address_id
     FROM addresses
@@ -126,67 +160,86 @@ BEGIN
       AND is_default = true
     LIMIT 1;
 
-    IF NOT FOUND THEN
+    IF v_address_id IS NULL THEN
         RAISE EXCEPTION 'Customer ID % has no default shipping address.', p_customer_id;
     END IF;
 
-    -- 4. Inventory Check & Row Lock
-    -- Using FOR UPDATE locks the row to prevent "race conditions" where
-    -- two orders buy the last item at the exact same millisecond.
-    SELECT quantity
-    INTO v_stock_available
-    FROM inventory
-    WHERE product_id = p_product_id
-        FOR UPDATE;
-
-    IF v_stock_available < p_quantity THEN
-        RAISE EXCEPTION 'Insufficient stock. Requested: %, Available: %', p_quantity, v_stock_available;
-    END IF;
-
-    -- 5. Calculate Total
-    v_total_amount := v_product_price * p_quantity;
-
-    -- 6. Update Inventory (Reduction)
-    UPDATE inventory
-    SET quantity = quantity - p_quantity
-    WHERE product_id = p_product_id;
-
-    -- 7. Create Order Header
+    -- 3. Create the Order Header first (with 0 amount, updated later)
     INSERT INTO orders (customer_id, address_id, amount, status)
-    VALUES (p_customer_id, v_address_id, v_total_amount, 'pending')
+    VALUES (p_customer_id, v_address_id, 0, 'pending')
     RETURNING id INTO v_order_id;
 
-    -- 8. Create Order Item record
-    INSERT INTO order_items (order_id, product_id, quantity, price)
-    VALUES (v_order_id, p_product_id, p_quantity, v_product_price);
+    -- 4. Loop through the JSON items
+    -- jsonb_to_recordset turns the JSON array into a table we can iterate
+    FOR v_item IN SELECT * FROM jsonb_to_recordset(p_items) AS x(id INT, qty INT)
+        LOOP
+            -- Inventory Lock & Check
+            SELECT quantity
+            INTO v_stock_before
+            FROM inventory
+            WHERE product_id = v_item.id FOR UPDATE;
 
-    -- Log success
-    RAISE NOTICE 'Order % successfully created for Customer %', v_order_id, p_customer_id;
+            IF v_stock_before IS NULL OR v_stock_before < v_item.qty THEN
+                RAISE EXCEPTION 'Insufficient stock for Product ID %. Available: %', v_item.id, COALESCE(v_stock_before, 0);
+            END IF;
+
+            -- Price & Category/Global Discount Logic
+            SELECT price INTO v_base_price FROM products WHERE id = v_item.id AND is_active = true;
+            IF NOT FOUND THEN RAISE EXCEPTION 'Product ID % not found or inactive.', v_item.id; END IF;
+
+            SELECT COALESCE(MAX(dr.discount_percent), 0)
+            INTO v_discount_percent
+            FROM discount_rules dr
+            WHERE dr.is_active = true
+              AND v_item.qty >= dr.min_quantity
+              AND (
+                dr.category_id IS NULL
+                    OR dr.category_id IN (SELECT category_id FROM product_categories WHERE product_id = v_item.id)
+                );
+
+            v_final_price := v_base_price * (1 - (v_discount_percent / 100.0));
+
+            -- Update Running Order Total
+            v_total_order_amount := v_total_order_amount + (v_final_price * v_item.qty);
+
+            --  Update Inventory
+            v_stock_after := v_stock_before - v_item.qty;
+            UPDATE inventory SET quantity = v_stock_after WHERE product_id = v_item.id;
+
+            -- Create Order Item record
+            INSERT INTO order_items (order_id, product_id, quantity, price)
+            VALUES (v_order_id, v_item.id, v_item.qty, v_final_price);
+
+            -- Audit Log entry for this specific movement
+            INSERT INTO inventory_logs (product_id, change_amount, balance_after, change_type, reference_id)
+            VALUES (
+                    v_item.id,
+                    -v_item.qty,
+                    v_stock_after,
+                    'order',
+                    v_order_id
+                   );
+
+        END LOOP;
+
+    -- 5. Final Step: Update the Order Header with the calculated total
+    UPDATE orders SET amount = v_total_order_amount WHERE id = v_order_id;
+
+    RAISE NOTICE 'Order % successfully created with total amount: %', v_order_id, v_total_order_amount;
 
 EXCEPTION
     WHEN OTHERS THEN
-        RAISE NOTICE 'Transaction Failed: %', SQLERRM;
+        -- Any error inside the loop or logic will trigger a full rollback
+        RAISE NOTICE 'Order Processing Failed: %', SQLERRM;
         RAISE;
 END;
 $$;
 
--- Test the stored procedure. UNCOMMENT the line below to test.
--- CALL process_new_order(1, 1, 2);
 
--- Check results
--- SELECT *
--- FROM orders
--- ORDER BY id DESC
--- LIMIT 1;
--- SELECT *
--- FROM inventory
--- WHERE product_id = 1;
-
--- Should return: "Insufficient stock. Requested: 99999, Available: [X]"
--- CALL process_new_order(1, 1, 99999);
-
--- Should return: "Customer ID 1 has no default shipping address."
--- UPDATE addresses
--- SET is_default = false
--- WHERE customer_id = 1;
--- CALL process_new_order(1, 1, 1);
+-- Placing an order for:
+-- 2 units of Product #1
+-- 10 units of Product #5 (which might trigger a category discount)
+call process_new_order(
+        1,
+        '[{"id": 1, "qty": 2}, {"id": 5, "qty": 10}]'::jsonb
+     );
